@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Chat en tiempo real</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--muted:#9aa4b2;--accent:#6ee7b7}
+    *{box-sizing:border-box}
+    body{margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;background:linear-gradient(180deg,#071029 0%,#0f1724 100%);color:#e6eef6;display:flex;align-items:center;justify-content:center;height:100vh;padding:20px}
+    .app{width:100%;max-width:900px;background:linear-gradient(180deg,rgba(255,255,255,.02),rgba(255,255,255,.01));border-radius:12px;overflow:hidden;box-shadow:0 10px 30px rgba(2,6,23,.6)}
+    header{padding:18px 20px;display:flex;align-items:center;gap:12px;border-bottom:1px solid rgba(255,255,255,.03)}
+    h1{margin:0;font-size:18px}
+    .main{display:grid;grid-template-columns:320px 1fr;min-height:520px}
+    .panel{padding:16px}
+    .left{background:linear-gradient(180deg,rgba(255,255,255,.01),transparent)}
+    label{display:block;font-size:13px;color:var(--muted);margin-bottom:6px}
+    input[type=text]{width:100%;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,.04);background:transparent;color:inherit}
+    .controls{display:flex;gap:8px;margin-top:10px}
+    button{padding:10px 12px;border-radius:8px;border:none;background:var(--accent);color:#042018;font-weight:600;cursor:pointer}
+    button.ghost{background:transparent;border:1px solid rgba(255,255,255,.06);color:var(--muted)}
+    .messages{padding:16px;overflow:auto;height:520px;background:linear-gradient(180deg,rgba(0,0,0,.02),transparent)}
+    .msg{margin-bottom:12px;padding:10px;border-radius:10px;background:rgba(255,255,255,.02);border:1px solid rgba(255,255,255,.01)}
+    .meta{font-size:12px;color:var(--muted);margin-bottom:6px}
+    .bubble{font-size:15px;line-height:1.4}
+    .footer{display:flex;gap:8px;padding:12px;border-top:1px solid rgba(255,255,255,.03);align-items:center}
+    .inputmsg{flex:1}
+    .small{font-size:12px;color:var(--muted)}
+    .hint{font-size:12px;color:var(--muted);margin-top:8px}
+    .powered{font-size:12px;color:var(--muted);margin-left:auto}
+    @media(max-width:800px){.main{grid-template-columns:1fr} .left{order:2}}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>💬 Chat en tiempo real</h1>
+      <div class="powered">Firebase Realtime DB</div>
+    </header>
+
+    <div class="main">
+      <aside class="panel left">
+        <label for="name">Nombre (vacío = anónimo)</label>
+        <input type="text" id="name" placeholder="Tu nombre (opcional)" />
+
+        <div style="margin-top:12px">
+          <label>Canal</label>
+          <input type="text" id="channel" placeholder="Ej. sala-general" value="sala-general" />
+          <div class="hint">Todos los usuarios con este canal verán el mismo chat.</div>
+        </div>
+
+        <div class="controls" style="margin-top:14px">
+          <button id="clearLocal" class="ghost">Borrar nombre</button>
+          <button id="scrollBottom" class="ghost">Ir al final</button>
+        </div>
+      </aside>
+
+      <section class="panel" style="padding:0;display:flex;flex-direction:column">
+        <div class="messages" id="messages"></div>
+
+        <div class="footer">
+          <input class="inputmsg" id="messageInput" type="text" placeholder="Escribe y presiona Enter" />
+          <button id="sendBtn">Enviar</button>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Firebase SDK -->
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-database-compat.js"></script>
+
+  <script>
+    // 🔧 CONFIGURA TU FIREBASE AQUÍ
+    const firebaseConfig = {
+      apiKey: "TU_API_KEY",
+      authDomain: "TU_PROYECTO.firebaseapp.com",
+      databaseURL: "https://TU_PROYECTO-default-rtdb.firebaseio.com",
+      projectId: "TU_PROYECTO",
+      storageBucket: "TU_PROYECTO.appspot.com",
+      messagingSenderId: "SENDER_ID",
+      appId: "APP_ID"
+    };
+
+    // Inicializar Firebase
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    const messagesEl = document.getElementById('messages');
+    const msgInput = document.getElementById('messageInput');
+    const sendBtn = document.getElementById('sendBtn');
+    const nameInput = document.getElementById('name');
+    const channelInput = document.getElementById('channel');
+    const clearLocalBtn = document.getElementById('clearLocal');
+    const scrollBottomBtn = document.getElementById('scrollBottom');
+
+    // Guardar nombre en localStorage
+    const LS_NAME_KEY = 'chat_name_v1';
+    const storedName = localStorage.getItem(LS_NAME_KEY);
+    if (storedName) nameInput.value = storedName;
+
+    nameInput.addEventListener('input', () => {
+      const val = nameInput.value.trim();
+      if (val) localStorage.setItem(LS_NAME_KEY, val);
+      else localStorage.removeItem(LS_NAME_KEY);
+    });
+
+    clearLocalBtn.addEventListener('click', () => {
+      localStorage.removeItem(LS_NAME_KEY);
+      nameInput.value = '';
+      nameInput.focus();
+    });
+
+    // Escuchar mensajes
+    let listener = null;
+    function listenMessages() {
+      if (listener) listener.off();
+      messagesEl.innerHTML = '';
+      const ref = db.ref('chats/' + (channelInput.value || 'sala-general')).limitToLast(200);
+      listener = ref;
+      ref.on('child_added', snap => {
+        const data = snap.val();
+        showMessage(data);
+      });
+    }
+
+    function showMessage(data) {
+      const el = document.createElement('div');
+      el.className = 'msg';
+      const time = new Date(data.ts || Date.now()).toLocaleTimeString();
+      const who = data.name ? escapeHtml(data.name) : 'Anónimo';
+      el.innerHTML = `
+        <div class="meta">${who} • ${time}</div>
+        <div class="bubble">${escapeHtml(data.text)}</div>
+      `;
+      messagesEl.appendChild(el);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, m => ({
+        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'
+      }[m]));
+    }
+
+    async function sendMessage() {
+      const text = msgInput.value.trim();
+      if (!text) return;
+      const name = nameInput.value.trim();
+      const ref = db.ref('chats/' + (channelInput.value || 'sala-general'));
+      await ref.push({ text, name: name || null, ts: Date.now() });
+      msgInput.value = '';
+    }
+
+    msgInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+    sendBtn.addEventListener('click', sendMessage);
+    scrollBottomBtn.addEventListener('click', () => messagesEl.scrollTop = messagesEl.scrollHeight);
+    channelInput.addEventListener('change', listenMessages);
+
+    listenMessages();
+  </script>
+</body>
+</html>
